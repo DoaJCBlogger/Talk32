@@ -24,3 +24,6 @@ This project is compiled with version 7.1 of the Windows SDK. You can use Visual
 
 #### Known issues
 - Random painting issues
+
+#### AI Usage Disclosure
+I used Google Gemini, Claude Fable, and Qwen4 to get debugging and optimization advice but the code is still written by myself with no vibe coding

@@ -1,6 +1,6 @@
 /*
 	Talk32: A lightweight unofficial Discord client
-	Copyright © 2020-2025 Designing on a juicy cup
+	Copyright © 2020-2026 Designing on a juicy cup
 
 	Talk32 is free software; you can redistribute it and/or
 	modify it under the terms of the GNU General Public License
@@ -438,6 +438,8 @@ string bytesToHex(string input) {
 	return output;
 }
 
+wstring statusBarStrings[] = {L"Connected", L"Disconnected", L"Attempting to connect to the WebSocket API...", L"Closing heartbeat thread...", L"Waiting 5 seconds to try re-connecting...", L"Offline mode"};
+
 uint64_t downloadManagerCurrentFileSize = 0;
 size_t downloadManagerWriteCallback(char* ptr, size_t size, size_t nmemb, void *userdata) {
 	size_t bytes = size * nmemb;
@@ -451,44 +453,47 @@ size_t downloadManagerWriteCallback(char* ptr, size_t size, size_t nmemb, void *
 void downloadManagerThread(void* param) {
 	CURL *downloadManagerCurlObject = curl_easy_init();
 	bool loadedNewUserIcons = false;
+	DownloadManagerJob dmj;
 	if (downloadManagerCurlObject) {
 		while (!shouldStopDownloadManager) {
-			EnterCriticalSection(&downloadManagerJobsCS);
-			if (downloadManagerJobs.size() > 0) {
+			if (!downloadManagerJobs.empty()) {
 				currentHashString = "";
 				//For some reason, it crashes if we try to concatenate L"" and the uint64_t Unix timestamp value so we have to use to_wstring()
 				wstring UTCTimeFilename = to_wstring(GetSystemTimeAsUnixTime());
-				auto dmj = begin(downloadManagerJobs);
-				if (dmj->outputFolder.at(dmj->outputFolder.length() - 1) != L'\\') dmj->outputFolder += L"\\";
+				EnterCriticalSection(&downloadManagerJobsCS);
+				dmj = downloadManagerJobs.back();
+				downloadManagerJobs.pop_back();
+				LeaveCriticalSection(&downloadManagerJobsCS);
+				if (!dmj.outputFolder.empty() && dmj.outputFolder.back() != L'\\') dmj.outputFolder += L'\\';
 				//If it's a server icon or user avatar, then we need to download it to the cache folder first and then copy it to the assets folder if the server is being logged.
 				//Otherwise, we can just download it directly to the assets folder
 				//If this is a server icon or user avatar, check the cache folder before downloading it
 				//Discord icon URL's are guaranteed to be unique so we just have to check the filename
 				wstring initialOutputFolder = cacheDir;
 				bool fileIsAlreadyCached = false;
-				if (dmj->objectType == 0 /* server icon */) {
+				if (dmj.objectType == 0 /* server icon */) {
 					initialOutputFolder += L"server_icons\\";
-				} else if (dmj->objectType == 1 /* user avatar */) {
+				} else if (dmj.objectType == 1 /* user avatar */) {
 					initialOutputFolder += L"avatars\\";
 				} else {
-					initialOutputFolder = dmj->outputFolder;
+					initialOutputFolder = dmj.outputFolder;
 				}
-				fileIsAlreadyCached = (dmj->objectType < 2 /* Only check the cache for server icons and user avatars */) && fileExists(wstring(initialOutputFolder + dmj->filename).c_str());
+				fileIsAlreadyCached = ((dmj.objectType == 0 || dmj.objectType == 1) /* Only check the cache for server icons and user avatars */) && fileExists(wstring(initialOutputFolder + dmj.filename).c_str());
 				
 				if (!fileIsAlreadyCached) {
-					wstring path = wstring(dmj->outputFolder + dmj->filename);
-					//if (dmj->replace || (!dmj->replace && !fileExists(path.c_str()))) {
-					cout << endl << "Downloading " << wstring_to_utf8(dmj->url) << " to " << wstring_to_utf8(path);
+					wstring path = wstring(dmj.outputFolder + dmj.filename);
+					//if (dmj.replace || (!dmj.replace && !fileExists(path.c_str()))) {
+					cout << endl << "Downloading " << wstring_to_utf8(dmj.url) << " to " << wstring_to_utf8(path);
 					/*wstring msg = L"Downloading ";
-					msg += dmj->url + L" to " + path;
+					msg += dmj.url + L" to " + path;
 					MessageBox(NULL, msg.c_str(), L"", MB_OK);*/
 					//Use the original filename for server icons and user avatars and the current UTC timestamp and later the hash as the filename for attachments
-					string filename = wstring_to_utf8(wstring(initialOutputFolder + ((dmj->objectType < 2 /* a server icon or user avatar */) ? dmj->filename : UTCTimeFilename)));
-					FILE *currentDownloadManagerFile = fopen(filename.c_str(), "wb");
+					wstring filename = wstring(initialOutputFolder + ((dmj.objectType < 2 /* a server icon or user avatar */) ? dmj.filename : UTCTimeFilename));
+					FILE *currentDownloadManagerFile = _wfopen(filename.c_str(), L"wb");
 					if (currentDownloadManagerFile) {
 						downloadManagerCurrentFileSize = 0;
 						string userAgent = wstring_to_utf8(getUserAgent());
-						string urlUTF8 = wstring_to_utf8(dmj->url);
+						string urlUTF8 = wstring_to_utf8(dmj.url);
 						curl_easy_setopt(downloadManagerCurlObject, CURLOPT_URL, urlUTF8.c_str());
 						curl_easy_setopt(downloadManagerCurlObject, CURLOPT_USERAGENT, userAgent.c_str());
 						curl_easy_setopt(downloadManagerCurlObject, CURLOPT_CAINFO, "cacert.pem");
@@ -503,24 +508,24 @@ void downloadManagerThread(void* param) {
 						currentHash->Final((byte*)&currentHashString[0]);
 						currentHashString = bytesToHex(currentHashString);
 						
-						/*wstring tmp = dmj->url;
+						/*wstring tmp = dmj.url;
 						tmp += L", serverIcon=";
-						if (dmj->objectType == 0) {
+						if (dmj.objectType == 0) {
 							tmp += L"true";
 						} else {
 							tmp += L"false";
 						}
 						MessageBoxW(NULL, tmp.c_str(), L"", MB_OK);*/
 						
-						if (dmj->db != NULL) {
+						if (dmj.db != NULL) {
 							//Save a record in the database that connects the URL to the hash
 							sqlite3_stmt *stmt;
 							//"ID" TEXT, "url" TEXT, "filename" TEXT, "filesize" INTEGER, "hash" TEXT, "compressedHash" TEXT
 							string query = "INSERT OR IGNORE INTO urls(ID, url, filename, filesize, hash) VALUES(?,?,?,?,?);";
-							sqlite3_prepare_v2(dmj->db, query.c_str(), query.length(), &stmt, NULL);
-							string SQLObjectID = to_string(dmj->objectID);
-							string SQLURL = wstring_to_utf8(dmj->url);
-							string SQLFilename = wstring_to_utf8(dmj->filename);
+							sqlite3_prepare_v2(dmj.db, query.c_str(), query.length(), &stmt, NULL);
+							string SQLObjectID = to_string(dmj.objectID);
+							string SQLURL = wstring_to_utf8(dmj.url);
+							string SQLFilename = wstring_to_utf8(dmj.filename);
 							string SQLFileSize = to_string(downloadManagerCurrentFileSize);
 							sqlite3_bind_text(stmt, 1, SQLObjectID.c_str(), SQLObjectID.length(), SQLITE_STATIC);
 							sqlite3_bind_text(stmt, 2, SQLURL.c_str(), SQLURL.length(), SQLITE_STATIC);
@@ -528,39 +533,36 @@ void downloadManagerThread(void* param) {
 							sqlite3_bind_text(stmt, 4, SQLFileSize.c_str(), SQLFileSize.length(), SQLITE_STATIC);
 							sqlite3_bind_text(stmt, 5, currentHashString.c_str(), currentHashString.length(), SQLITE_STATIC);
 							sqlite3_step(stmt);
+							sqlite3_finalize(stmt);
 						}
 					}
 				}
 				//0 = server icon, 1 = user avatar, 2 = file dragged into the chat
-				if (dmj->objectType >= 2 /* Not a server icon or user avatar */) {
-					if (!fileExists(wstring(dmj->outputFolder + utf8_to_wstring(currentHashString)).c_str())) {
+				if (dmj.objectType >= 2 /* Not a server icon or user avatar */) {
+					if (!fileExists(wstring(dmj.outputFolder + utf8_to_wstring(currentHashString)).c_str())) {
 						//The file wasn't downloaded yet so we have to rename it
-						MoveFile(wstring(dmj->outputFolder + UTCTimeFilename).c_str(), wstring(dmj->outputFolder + utf8_to_wstring(currentHashString)).c_str());
+						MoveFile(wstring(dmj.outputFolder + UTCTimeFilename).c_str(), wstring(dmj.outputFolder + utf8_to_wstring(currentHashString)).c_str());
 					} else {
 						//Delete the file if it was already downloaded
-						DeleteFile(wstring(dmj->outputFolder + UTCTimeFilename).c_str());
+						DeleteFile(wstring(dmj.outputFolder + UTCTimeFilename).c_str());
 					}
 				} else { /* Server icon or user avatar */
 					//Copy the icon to the assets folder if this server is being logged
-					if (!dmj->filename.empty()) CopyFile(wstring(initialOutputFolder + dmj->filename).c_str(), wstring(dmj->outputFolder + utf8_to_wstring(currentHashString)).c_str(), true);
+					if (!dmj.filename.empty()) CopyFile(wstring(initialOutputFolder + dmj.filename).c_str(), wstring(dmj.outputFolder + utf8_to_wstring(currentHashString)).c_str(), true);
 					
 					//We need to load the file as a bitmap
-					if (dmj->objectType == 0 /* server icon */) {
-						loadServerIcon(dmj->objectID, initialOutputFolder + dmj->filename);
+					if (dmj.objectType == 0 /* server icon */) {
+						loadServerIcon(dmj.objectID, initialOutputFolder + dmj.filename);
 					} else {
-						loadUserIcon(dmj->objectID, initialOutputFolder + dmj->filename);
+						loadUserIcon(dmj.objectID, initialOutputFolder + dmj.filename);
 						loadedNewUserIcons = true;
 					}
 				}
 				//}
-				downloadManagerJobs.erase(begin(downloadManagerJobs));
-				LeaveCriticalSection(&downloadManagerJobsCS);
 			} else {
-				LeaveCriticalSection(&downloadManagerJobsCS);
-				
 				//Redraw the content area to add the user avatars when they're done loading
 				if (loadedNewUserIcons) {
-					SendMessage(hwndContentArea, WM_SIZE, NULL, NULL);
+					PostMessage(hwndContentArea, WM_SIZE, NULL, NULL);
 					InvalidateRect(hwndContentArea, NULL, TRUE);
 					UpdateWindow(hwndContentArea);
 					loadedNewUserIcons = false;
@@ -988,6 +990,7 @@ static size_t websocketCallback(void *data, size_t size, size_t nmemb, void *use
 		//We should clear the fragment count if the connection is getting closed
 		//but if this is a PING/PONG/CONT fragment then we should just skip it
 		if (frameInfo->flags & CURLWS_CLOSE) {
+			cout << endl << "WebSocket closed with code " << (uint16_t)data;
 			receivedWebsocketFramesWithinFragment = 0;
 			websocketFragmentCurrentIdx = 0;
 		}
@@ -1103,8 +1106,8 @@ static size_t websocketCallback(void *data, size_t size, size_t nmemb, void *use
 		if (op >= 0 && op <= 11) cout << " (" << opcodes[op] << ")";
 		
 		string t = "";
-		SendMessage(statusBar,SB_SETTEXT, 0, (LPARAM)std::wstring(L"Connected").c_str());
-		SendMessage(statusBar,SB_SETTEXT, 1, NULL);
+		PostMessage(statusBar,SB_SETTEXT, 0, (LPARAM)statusBarStrings[0].c_str() /* Connected */);
+		PostMessage(statusBar,SB_SETTEXT, 1, NULL);
 		if (iter != responseJSON.MemberEnd()) {
 			switch(op) {
 				case 0: //Dispatch
@@ -1161,17 +1164,17 @@ static size_t websocketCallback(void *data, size_t size, size_t nmemb, void *use
 								for (int h = 0; h < guildsArraySize; h++) {
 									Value& guildObject = guildsArray[h];
 									server.id = stoull(guildObject["id"].GetString());
-									server.name = guildObject["name"].GetString();
+									server.name = guildObject["properties"]["name"].GetString();
 									server.unread = false;
 									server.hbmIcon = NULL;
 									string icon = "";
-									if (!guildObject["icon"].IsNull()) {
+									if (!guildObject["properties"]["icon"].IsNull()) {
 										/*icon = guildObject["icon"].GetString();
 										server.hbmIcon = new Gdiplus::Bitmap(wstring(localAppDataPath + L"cache\\server_icons\\" + utf8_to_wstring(icon) + L".png").c_str(), false);*/
 										//Download the server icon
 										DownloadManagerJob dmj;
-										dmj.url = L"https://cdn.discordapp.com/icons/" + to_wstring(server.id) + L"/" + utf8_to_wstring(guildObject["icon"].GetString()) + L".png";
-										dmj.filename = utf8_to_wstring(guildObject["icon"].GetString()) + L".png";
+										dmj.url = L"https://cdn.discordapp.com/icons/" + to_wstring(server.id) + L"/" + utf8_to_wstring(guildObject["properties"]["icon"].GetString()) + L".png";
+										dmj.filename = utf8_to_wstring(guildObject["properties"]["icon"].GetString()) + L".png";
 										dmj.outputFolder = wstring(localAppDataPath + L"cache\\server_icons\\");
 										dmj.replace = false;
 										dmj.db = NULL;
@@ -1280,7 +1283,7 @@ static size_t websocketCallback(void *data, size_t size, size_t nmemb, void *use
 								//Update the channel list scrollbar
 								SendMessage(hwndLeftSidebar, WM_SIZE, NULL, NULL);
 								
-								SendMessage(statusBar,SB_SETTEXT, 1, NULL);
+								PostMessage(statusBar,SB_SETTEXT, 1, NULL);
 								//We can start downloading the server icons now
 								EnterCriticalSection(&downloadManagerJobsCS);
 								downloadManagerJobs.reserve(tempDownloadManagerJobs.size());
@@ -1348,8 +1351,8 @@ static size_t websocketCallback(void *data, size_t size, size_t nmemb, void *use
 				case 7: //Reconnect
 					{
 						//We need to reconnect
-						SendMessage(statusBar,SB_SETTEXT, 0, (LPARAM)std::wstring(L"Disconnected").c_str());
-						SendMessage(statusBar,SB_SETTEXT, 1, NULL);
+						PostMessage(statusBar,SB_SETTEXT, 0, (LPARAM)statusBarStrings[1].c_str() /* Disconnected */);
+						PostMessage(statusBar,SB_SETTEXT, 1, NULL);
 						size_t sent;
 						cout << endl << "Sending op 1000 to close the connection";
 						EnterCriticalSection(&discordGatewayCurlObjectCS);
@@ -1370,8 +1373,8 @@ static size_t websocketCallback(void *data, size_t size, size_t nmemb, void *use
 					}
 					break;
 				case 9: //Invalid session
-					SendMessage(statusBar,SB_SETTEXT, 0, (LPARAM)std::wstring(L"Disconnected").c_str());
-					SendMessage(statusBar,SB_SETTEXT, 1, NULL);
+					PostMessage(statusBar,SB_SETTEXT, 0, (LPARAM)statusBarStrings[1].c_str() /* Disconnected */);
+					PostMessage(statusBar,SB_SETTEXT, 1, NULL);
 					cout << endl << "Invalid session";
 					session_id = "";
 					receivedWebsocketFramesWithinFragment = 0;
@@ -1394,7 +1397,8 @@ static size_t websocketCallback(void *data, size_t size, size_t nmemb, void *use
 						size_t sent = 0;
 						string json = "";
 						if (session_id.empty()) {
-							json = "{\"op\": 2, \"d\": {\"properties\": {\"os\": \"windows\", \"browser\": \"" + wstring_to_utf8(getUserAgent()) + "\", \"device\": \"" + wstring_to_utf8(getUserAgent()) + "\"}, \"compress\": false, \"large_threshold\": 250, \"intents\": 3276799, \"token\": \"" + wstring_to_utf8(config.authToken) + "\"}}";
+							json = "{\"op\": 2,\"d\": {\"token\": \"" + wstring_to_utf8(config.authToken) + "\",\"capabilities\": 16381,\"properties\": {\"os\": \"Windows\",\"browser\": \"Chrome\",\"device\": \"\",\"system_locale\": \"en-US\",\"browser_user_agent\": \"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.8154.112 Safari/537.36\",\"browser_version\": \"159.0.8154.112\",\"os_version\": \"10\",\"referrer\": \"\",\"referring_domain\": \"\",\"referrer_current\": \"\",\"referring_domain_current\": \"\",\"release_channel\": \"stable\",\"client_build_number\": 352140,\"client_event_source\": null},\"presence\": {\"status\": \"unknown\",\"since\": 0,\"activities\": [],\"afk\": false},\"compress\": false,\"client_state\": {\"guild_versions\": {}}}}";
+							//cout << endl << "Initial auth JSON (op 2): " << json;
 						} else {
 							json = "{\"op\": 6, \"d\": {\"token\": \"" + wstring_to_utf8(config.authToken) + "\", \"session_id\": \"" + session_id + "\", \"seq\": " + to_string(latestDiscordSequenceNumber) + "}}";
 						}
@@ -1426,7 +1430,7 @@ void websocketThread(void* param) {
 		
 		string userAgent = wstring_to_utf8(getUserAgent());
 		while (true) {
-			SendMessage(statusBar,SB_SETTEXT, 1, (LPARAM)L"Attempting to connect to the WebSocket API...");
+			PostMessage(statusBar,SB_SETTEXT, 1, (LPARAM)statusBarStrings[2].c_str());
 			curl = curl_easy_init();
 			curl_easy_setopt(curl, CURLOPT_URL, resume_gateway_url.c_str());
 			curl_easy_setopt(curl, CURLOPT_USERAGENT, userAgent.c_str());
@@ -1436,18 +1440,18 @@ void websocketThread(void* param) {
 			curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, websocketCallback);
 			CURLcode res = curl_easy_perform(curl);
 			//LeaveCriticalSection(&discordGatewayCurlObjectCS);
-			SendMessage(statusBar,SB_SETTEXT, 0, (LPARAM)std::wstring(L"Disconnected").c_str());
+			PostMessage(statusBar,SB_SETTEXT, 0, (LPARAM)statusBarStrings[1].c_str() /* Disconnected */);
 			cout << endl << "Discord gateway disconnected";
 			APIIsLoggedIn = false;
 			shouldStopHeartbeats = true;
-			SendMessage(statusBar,SB_SETTEXT, 1, (LPARAM)L"Closing heartbeat thread...");
+			PostMessage(statusBar,SB_SETTEXT, 1, (LPARAM)statusBarStrings[3].c_str() /* Closing heartbeat thread... */);
 			while (heartbeatThreadIsActive) {}
 			shouldStopHeartbeats = false;
 			cout << endl << "Reconnecting to Discord gateway";
 			curl_easy_cleanup(curl);
-			SendMessage(statusBar,SB_SETTEXT, 1, (LPARAM)L"Waiting 5 seconds to try re-connecting...");
+			PostMessage(statusBar,SB_SETTEXT, 1, (LPARAM)statusBarStrings[4].c_str() /* Waiting 5 seconds to try re-connecting... */);
 			Sleep(5000);
-			SendMessage(statusBar,SB_SETTEXT, 1, NULL);
+			PostMessage(statusBar,SB_SETTEXT, 1, NULL);
 		}
 		
 		//logFile.close();
@@ -1510,6 +1514,9 @@ WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine, in
 	#endif
 ) {
 
+	#ifdef ENABLE_CONSOLE
+	HINSTANCE hInstance = NULL;
+	#endif
 	//currentHash = new CryptoPP::SHA3_256();
 	static CryptoPP::SHA3_256 currentHashObject;
 	currentHash = &currentHashObject;
@@ -1973,7 +1980,7 @@ bool login(bool clearAuthPage, bool offlineMode) {
 
 	//Add "Offline mode" to the status bar
 	if (offlineMode) {
-		SendMessage(statusBar,SB_SETTEXT, 0, (LPARAM)std::wstring(L"Offline mode").c_str());
+		PostMessage(statusBar,SB_SETTEXT, 0, (LPARAM)statusBarStrings[5].c_str() /* Offline mode */);
 	}
 
 	//Load the data model if offline mode is enabled
@@ -4002,18 +4009,18 @@ wstring getUserAgent() {
 	majorVersion = (DWORD)(LOBYTE(LOWORD(windowsVersion)));
 	minorVersion = (DWORD)(HIBYTE(LOWORD(windowsVersion)));
 	
-	wstring userAgent = versionString + L" (Windows NT ";
-	userAgent += to_wstring((long long)majorVersion) + L"." + to_wstring((long long)minorVersion);
+	wstring userAgent = L"Mozilla/5.0 (Windows NT ";
+	userAgent += to_wstring((long long)majorVersion) + L"." + to_wstring((long long)minorVersion) + L";";
 	
 	SYSTEM_INFO systemInfo;
 	GetNativeSystemInfo(&systemInfo);
 	
 	switch (systemInfo.wProcessorArchitecture) {
 		case 0:
-			userAgent += L" x86)";
+			userAgent += L" Win32; x86)";
 			break;
 		case 9:
-			userAgent += L" x64)";
+			userAgent += L" Win64; x64)";
 			break;
 		case 5:
 			userAgent += L" ARM)";
@@ -4026,9 +4033,10 @@ wstring getUserAgent() {
 			break;
 		case 0xffff:
 		default:
-			userAgent += L", unknown architecture)";
+			userAgent += L" unknown architecture)";
 			break;
 	}
+	userAgent += L" AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 	
 	return userAgent;
 }
@@ -5578,7 +5586,7 @@ void getInitialChannelMessages(uint64_t channelID, string channelName, uint16_t 
 			//Using Windows XP or 8.1, RapidJSON vs. picojson, indices vs. iterators, list vs. vector, or copying the string to a new one makes no difference
 			getInitialChannelMessagesJSONData = ReplaceAll(getInitialChannelMessagesJSONData, "\\u", "\\\\u");
 			
-			SendMessage(statusBar, SB_SETTEXT, 1, NULL);
+			PostMessage(statusBar, SB_SETTEXT, 1, NULL);
 			
 			{
 				Document messagesDocument;
