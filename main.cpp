@@ -141,6 +141,9 @@ void getInitialChannelMessages(uint64_t channelID, string channelName, uint16_t 
 #define IDM_CHANNEL_GROUP_COLLAPSE_UNREAD 22
 #define IDM_COPY_SERVER_ID 23
 #define IDM_SETTINGS_LOGGING 24
+#define IDM_COLLAPSE_CHANNEL_GROUP 25
+#define IDM_EXPAND_ALL_CHANNEL_GROUPS 26
+#define IDM_COLLAPSE_ALL_CHANNEL_GROUPS 27
 
 #define IDC_AUTHTOKENFIELD 7
 #define IDC_MESSAGEFIELD 8
@@ -438,7 +441,7 @@ string bytesToHex(string input) {
 	return output;
 }
 
-wstring statusBarStrings[] = {L"Connected", L"Disconnected", L"Attempting to connect to the WebSocket API...", L"Closing heartbeat thread...", L"Waiting 5 seconds to try re-connecting...", L"Offline mode"};
+const wchar_t* statusBarStrings[] = {L"Connected", L"Disconnected", L"Attempting to connect to the WebSocket API...", L"Closing heartbeat thread...", L"Waiting 5 seconds to try re-connecting...", L"Offline mode"};
 
 uint64_t downloadManagerCurrentFileSize = 0;
 size_t downloadManagerWriteCallback(char* ptr, size_t size, size_t nmemb, void *userdata) {
@@ -692,6 +695,7 @@ bool loadOrCreateConfig() {
 	configFilePath = localAppDataPath + L"\\config.json";
 	wstring cachePath = localAppDataPath + L"cache\\";
 	wstring serverIconCachePath = localAppDataPath + L"cache\\server_icons\\";
+	wstring avatarCachePath = localAppDataPath + L"cache\\avatars\\";
 	
 	bool shouldCreateConfigFile = true;
 	if (folderExists(localAppDataPath.c_str())) {
@@ -720,6 +724,16 @@ bool loadOrCreateConfig() {
 		if (!SUCCEEDED(CreateDirectory(serverIconCachePath.c_str(), NULL))) {
 			wstring error_msg = L"Error: could not create the server icons directory at ";
 			error_msg += serverIconCachePath;
+			MessageBox(NULL, error_msg.c_str(), L"Error", MB_OK | MB_ICONERROR);
+			return false;
+		}
+	}
+	
+	if (!folderExists(avatarCachePath.c_str())) {
+		//The avatars folder doesn't exist yet
+		if (!SUCCEEDED(CreateDirectory(avatarCachePath.c_str(), NULL))) {
+			wstring error_msg = L"Error: could not create the avatars directory at ";
+			error_msg += avatarCachePath;
 			MessageBox(NULL, error_msg.c_str(), L"Error", MB_OK | MB_ICONERROR);
 			return false;
 		}
@@ -1106,7 +1120,7 @@ static size_t websocketCallback(void *data, size_t size, size_t nmemb, void *use
 		if (op >= 0 && op <= 11) cout << " (" << opcodes[op] << ")";
 		
 		string t = "";
-		PostMessage(statusBar,SB_SETTEXT, 0, (LPARAM)statusBarStrings[0].c_str() /* Connected */);
+		PostMessage(statusBar,SB_SETTEXT, 0, (LPARAM)statusBarStrings[0] /* Connected */);
 		PostMessage(statusBar,SB_SETTEXT, 1, NULL);
 		if (iter != responseJSON.MemberEnd()) {
 			switch(op) {
@@ -1200,17 +1214,18 @@ static size_t websocketCallback(void *data, size_t size, size_t nmemb, void *use
 											c.topic = (guildObject["channels"][i].FindMember("topic") != guildObject["channels"][i].MemberEnd() && !guildObject["channels"][i]["topic"].IsNull()) ? guildObject["channels"][i]["topic"].GetString() : string("");
 											c.voiceChannel = (channelType == 2);
 											//logFile << endl << "Server \"" << server.name << "\", category \"Text Channels\", channel " << c.name;
-											defaultCG.channels.push_back(c);
-											
-											//Open the first text channel within the first server so the content area isn't blank
-											if (!foundFirstTextChannel && channelType == 0) {
-												selectedChannel = c.id;
-												selectedChannelName = c.name;
-												selectedChannelTopic = c.topic;
-												foundFirstTextChannel = true;
+											if (c.name != "___hidden___") {
+												defaultCG.channels.push_back(c);
+												addChannelToLog(server.id, c.id, c.name, 0, c.topic, channelType, wstring_to_utf8(currentTimestamp));
+												//Open the first text channel within the first server so the content area isn't blank
+												if (!foundFirstTextChannel && channelType == 0) {
+													selectedChannel = c.id;
+													selectedChannelName = c.name;
+													selectedChannelTopic = c.topic;
+													foundFirstTextChannel = true;
+												}
 											}
 											
-											addChannelToLog(server.id, c.id, c.name, 0, c.topic, channelType, wstring_to_utf8(currentTimestamp));
 											continue;
 										}
 										
@@ -1228,7 +1243,10 @@ static size_t websocketCallback(void *data, size_t size, size_t nmemb, void *use
 											c.topic = (guildObject["channels"][j].FindMember("topic") != guildObject["channels"][j].MemberEnd() && !guildObject["channels"][j]["topic"].IsNull()) ? guildObject["channels"][j]["topic"].GetString() : string("");
 											c.voiceChannel = (channelType == 2);
 											//logFile << endl << "Server \"" << server.name << "\", category \"" << cg.name << "\", channel " << c.name;
-											cg.channels.push_back(c);
+											if (c.name != "___hidden___") {
+												cg.channels.push_back(c);
+												addChannelToLog(server.id, c.id, c.name, categoryID, c.topic, channelType, wstring_to_utf8(currentTimestamp));
+											}
 											
 											//Open the first text channel within the first server so the content area isn't blank
 											if (!foundFirstTextChannel && channelType == 0) {
@@ -1237,12 +1255,12 @@ static size_t websocketCallback(void *data, size_t size, size_t nmemb, void *use
 												selectedChannelTopic = c.topic;
 												foundFirstTextChannel = true;
 											}
-											
-											addChannelToLog(server.id, c.id, c.name, categoryID, c.topic, channelType, wstring_to_utf8(currentTimestamp));
 										} //for (int j = 0; j < channelsArraySize; j++) {
 										cg.channels.shrink_to_fit();
-										server.dataModel.push_back(cg);
-										addCategoryToLog(server.id, cg.id, cg.name, wstring_to_utf8(currentTimestamp));
+										if (cg.name != "___hidden___" && !cg.channels.empty()) {
+											server.dataModel.push_back(cg);
+											addCategoryToLog(server.id, cg.id, cg.name, wstring_to_utf8(currentTimestamp));
+										}
 										cg.channels.clear();
 									} //for (int i = 0; i < channelsArraySize; i++) {
 									if (!defaultCG.channels.empty()) server.dataModel.push_back(defaultCG);
@@ -1351,7 +1369,7 @@ static size_t websocketCallback(void *data, size_t size, size_t nmemb, void *use
 				case 7: //Reconnect
 					{
 						//We need to reconnect
-						PostMessage(statusBar,SB_SETTEXT, 0, (LPARAM)statusBarStrings[1].c_str() /* Disconnected */);
+						PostMessage(statusBar,SB_SETTEXT, 0, (LPARAM)statusBarStrings[1] /* Disconnected */);
 						PostMessage(statusBar,SB_SETTEXT, 1, NULL);
 						size_t sent;
 						cout << endl << "Sending op 1000 to close the connection";
@@ -1373,7 +1391,7 @@ static size_t websocketCallback(void *data, size_t size, size_t nmemb, void *use
 					}
 					break;
 				case 9: //Invalid session
-					PostMessage(statusBar,SB_SETTEXT, 0, (LPARAM)statusBarStrings[1].c_str() /* Disconnected */);
+					PostMessage(statusBar,SB_SETTEXT, 0, (LPARAM)statusBarStrings[1] /* Disconnected */);
 					PostMessage(statusBar,SB_SETTEXT, 1, NULL);
 					cout << endl << "Invalid session";
 					session_id = "";
@@ -1430,7 +1448,7 @@ void websocketThread(void* param) {
 		
 		string userAgent = wstring_to_utf8(getUserAgent());
 		while (true) {
-			PostMessage(statusBar,SB_SETTEXT, 1, (LPARAM)statusBarStrings[2].c_str());
+			PostMessage(statusBar,SB_SETTEXT, 1, (LPARAM)statusBarStrings[2]);
 			curl = curl_easy_init();
 			curl_easy_setopt(curl, CURLOPT_URL, resume_gateway_url.c_str());
 			curl_easy_setopt(curl, CURLOPT_USERAGENT, userAgent.c_str());
@@ -1440,16 +1458,16 @@ void websocketThread(void* param) {
 			curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, websocketCallback);
 			CURLcode res = curl_easy_perform(curl);
 			//LeaveCriticalSection(&discordGatewayCurlObjectCS);
-			PostMessage(statusBar,SB_SETTEXT, 0, (LPARAM)statusBarStrings[1].c_str() /* Disconnected */);
+			PostMessage(statusBar,SB_SETTEXT, 0, (LPARAM)statusBarStrings[1] /* Disconnected */);
 			cout << endl << "Discord gateway disconnected";
 			APIIsLoggedIn = false;
 			shouldStopHeartbeats = true;
-			PostMessage(statusBar,SB_SETTEXT, 1, (LPARAM)statusBarStrings[3].c_str() /* Closing heartbeat thread... */);
+			PostMessage(statusBar,SB_SETTEXT, 1, (LPARAM)statusBarStrings[3] /* Closing heartbeat thread... */);
 			while (heartbeatThreadIsActive) {}
 			shouldStopHeartbeats = false;
 			cout << endl << "Reconnecting to Discord gateway";
 			curl_easy_cleanup(curl);
-			PostMessage(statusBar,SB_SETTEXT, 1, (LPARAM)statusBarStrings[4].c_str() /* Waiting 5 seconds to try re-connecting... */);
+			PostMessage(statusBar,SB_SETTEXT, 1, (LPARAM)statusBarStrings[4] /* Waiting 5 seconds to try re-connecting... */);
 			Sleep(5000);
 			PostMessage(statusBar,SB_SETTEXT, 1, NULL);
 		}
@@ -1569,13 +1587,13 @@ WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine, in
 	Gdiplus::GdiplusStartup(&gPT, &gPSI, NULL);
 	loadBitmaps();
 
-	MSG  msg ;
+	MSG  msg;
 	WNDCLASS wc = {0};
 	wc.lpszClassName = TEXT("Talk32Mainwin");
 	wc.hInstance     = hInstance;
 	windowBGBrush = CreateSolidBrush(mainGrayColor);
 	wc.hbrBackground = windowBGBrush;
-	wc.lpfnWndProc   = WndProc ;
+	wc.lpfnWndProc   = WndProc;
 	//wc.hCursor       = LoadCursor(0, IDC_ARROW);
 	RegisterClass(&wc);
 	
@@ -1670,7 +1688,7 @@ WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine, in
 	return (int) msg.wParam;
 }
 
-LRESULT CALLBACK WndProc( HWND hwndMainWin, UINT msg, WPARAM wParam, LPARAM lParam) {
+LRESULT CALLBACK WndProc(HWND hwndMainWin, UINT msg, WPARAM wParam, LPARAM lParam) {
 	RECT windowRect;
 	static RECT scrollAreaRect;
 	int width, height;
@@ -1980,7 +1998,7 @@ bool login(bool clearAuthPage, bool offlineMode) {
 
 	//Add "Offline mode" to the status bar
 	if (offlineMode) {
-		PostMessage(statusBar,SB_SETTEXT, 0, (LPARAM)statusBarStrings[5].c_str() /* Offline mode */);
+		PostMessage(statusBar,SB_SETTEXT, 0, (LPARAM)statusBarStrings[5] /* Offline mode */);
 	}
 
 	//Load the data model if offline mode is enabled
@@ -2474,6 +2492,9 @@ LRESULT CALLBACK leftSidebarProc(HWND wnd, UINT msg, WPARAM wParam, LPARAM lPara
 					AppendMenuW(hRightClickMenu, MF_STRING, IDM_REFRESH, L"Change Nickname");
 					AppendMenuW(hRightClickMenu, MF_STRING, IDM_REFRESH, L"Leave Server");
 					AppendMenuW(hRightClickMenu, MF_STRING, IDM_COPY_SERVER_ID, L"Copy ID");
+					AppendMenuW(hRightClickMenu, MF_SEPARATOR, 0, NULL);
+					AppendMenuW(hRightClickMenu, MF_STRING, IDM_EXPAND_ALL_CHANNEL_GROUPS, L"Expand all");
+					AppendMenuW(hRightClickMenu, MF_STRING, IDM_COLLAPSE_ALL_CHANNEL_GROUPS, L"Collapse all");
 					TrackPopupMenu(hRightClickMenu, TPM_RIGHTBUTTON, mousePosition.x, mousePosition.y, 0, wnd, NULL);
 					DestroyMenu(hRightClickMenu);
 				} else {
@@ -2585,6 +2606,9 @@ LRESULT CALLBACK leftSidebarProc(HWND wnd, UINT msg, WPARAM wParam, LPARAM lPara
 					AppendMenuW(hRightClickMenu, MF_STRING, IDM_REFRESH, L"Change Nickname");
 					AppendMenuW(hRightClickMenu, MF_STRING, IDM_REFRESH, L"Leave Server");
 					AppendMenuW(hRightClickMenu, MF_STRING, IDM_COPY_SERVER_ID, L"Copy ID");
+					AppendMenuW(hRightClickMenu, MF_SEPARATOR, 0, NULL);
+					AppendMenuW(hRightClickMenu, MF_STRING, IDM_EXPAND_ALL_CHANNEL_GROUPS, L"Expand all");
+					AppendMenuW(hRightClickMenu, MF_STRING, IDM_COLLAPSE_ALL_CHANNEL_GROUPS, L"Collapse all");
 					TrackPopupMenu(hRightClickMenu, TPM_RIGHTBUTTON, mousePosition.x, mousePosition.y, 0, wnd, NULL);
 					DestroyMenu(hRightClickMenu);
 				} else {
@@ -2615,6 +2639,9 @@ LRESULT CALLBACK leftSidebarProc(HWND wnd, UINT msg, WPARAM wParam, LPARAM lPara
 							CheckMenuItem(hMenu, IDM_CHANNEL_GROUP_COLLAPSE_UNREAD, channelGroupIterator->collapseUnread ? MF_CHECKED : MF_UNCHECKED);
 
 							AppendMenuW(hMenu, MF_STRING, IDM_COPY_CHANNEL_ID, L"Copy ID");
+							AppendMenuW(hMenu, MF_SEPARATOR, 0, NULL);
+							AppendMenuW(hMenu, MF_STRING, IDM_EXPAND_ALL_CHANNEL_GROUPS, L"Expand all");
+							AppendMenuW(hMenu, MF_STRING, IDM_COLLAPSE_ALL_CHANNEL_GROUPS, L"Collapse all");
 							TrackPopupMenu(hMenu, TPM_RIGHTBUTTON, mousePosition.x, mousePosition.y, 0, wnd, NULL);
 							
 							DestroyMenu(hMenuNotificationSettings);
@@ -2677,6 +2704,10 @@ LRESULT CALLBACK leftSidebarProc(HWND wnd, UINT msg, WPARAM wParam, LPARAM lPara
 										
 										AppendMenuW(hMenu, MF_STRING, IDM_INVITE_TO_CHANNEL, L"Invite People");
 										AppendMenuW(hMenu, MF_STRING, IDM_COPY_CHANNEL_ID, L"Copy ID");
+										AppendMenuW(hMenu, MF_SEPARATOR, 0, NULL);
+										AppendMenuW(hMenu, MF_STRING, IDM_COLLAPSE_CHANNEL_GROUP, L"Collapse group");
+										AppendMenuW(hMenu, MF_STRING, IDM_EXPAND_ALL_CHANNEL_GROUPS, L"Expand all");
+										AppendMenuW(hMenu, MF_STRING, IDM_COLLAPSE_ALL_CHANNEL_GROUPS, L"Collapse all");
 										TrackPopupMenu(hMenu, TPM_RIGHTBUTTON, mousePosition.x, mousePosition.y, 0, wnd, NULL);
 										
 										DestroyMenu(hMenuNotificationSettings);
@@ -2689,6 +2720,10 @@ LRESULT CALLBACK leftSidebarProc(HWND wnd, UINT msg, WPARAM wParam, LPARAM lPara
 										AppendMenuW(hMenu, MF_STRING, IDM_VOICE_CHANNEL_HIDE_NAMES, L"Hide Names");
 										AppendMenuW(hMenu, MF_STRING, IDM_VOICE_CHANNEL_INVITE, L"Invite People");
 										AppendMenuW(hMenu, MF_STRING, IDM_VOICE_CHANNEL_COPY_ID, L"Copy ID");
+										AppendMenuW(hMenu, MF_SEPARATOR, 0, NULL);
+										AppendMenuW(hMenu, MF_STRING, IDM_COLLAPSE_CHANNEL_GROUP, L"Collapse group");
+										AppendMenuW(hMenu, MF_STRING, IDM_EXPAND_ALL_CHANNEL_GROUPS, L"Expand all");
+										AppendMenuW(hMenu, MF_STRING, IDM_COLLAPSE_ALL_CHANNEL_GROUPS, L"Collapse all");
 										CheckMenuItem(hMenu, IDM_VOICE_CHANNEL_HIDE_NAMES, channelIterator->hideVoiceChannelMembers ? MF_CHECKED : MF_UNCHECKED);
 										TrackPopupMenu(hMenu, TPM_RIGHTBUTTON, mousePosition.x, mousePosition.y, 0, wnd, NULL);
 										
@@ -2805,90 +2840,121 @@ LRESULT CALLBACK leftSidebarProc(HWND wnd, UINT msg, WPARAM wParam, LPARAM lPara
 			if (pData->dataModelPtr == NULL) break;
 			switch(LOWORD(wParam)) {
 				case IDM_VOICE_CHANNEL_HIDE_NAMES:
-				{
-					for (unsigned int i = 0; i < globalLeftSidebarData->dataModelPtr->size(); i++) {
-						if (globalLeftSidebarData->dataModelPtr->at(i).id == pData->rightClickItemID) {
-							//The user right-clicked a channel group
-							
-							//Stop the loop
-							break;
-						}
-						if (globalLeftSidebarData->dataModelPtr->at(i).IsExpanded) {
-							bool shouldStopSearchingForClickedItem = false;
-							for (unsigned int j = 0; j < globalLeftSidebarData->dataModelPtr->at(i).channels.size(); j++) {
+					{
+						for (unsigned int i = 0; i < globalLeftSidebarData->dataModelPtr->size(); i++) {
+							if (globalLeftSidebarData->dataModelPtr->at(i).id == pData->rightClickItemID) {
+								//The user right-clicked a channel group
+								
+								//Stop the loop
+								break;
+							}
+							if (globalLeftSidebarData->dataModelPtr->at(i).IsExpanded) {
+								bool shouldStopSearchingForClickedItem = false;
+								for (unsigned int j = 0; j < globalLeftSidebarData->dataModelPtr->at(i).channels.size(); j++) {
+								}
 							}
 						}
 					}
-				}
-				break;
+					break;
 				case IDM_CHANNEL_MARK_AS_READ:
-				{
-					bool shouldStop = false;
-					for (unsigned int i = 0; i < globalLeftSidebarData->dataModelPtr->size() && !shouldStop; i++) {
-						if (globalLeftSidebarData->dataModelPtr->at(i).id == pData->rightClickItemID) {
-							//The user wants to mark a channel group as read
-							for (unsigned int j = 0; j < globalLeftSidebarData->dataModelPtr->at(i).channels.size(); j++) {
-								globalLeftSidebarData->dataModelPtr->at(i).channels.at(j).unread = false;
-							}
-							
-							//Redraw the list
-							InvalidateRect(hwndLeftSidebar, NULL, TRUE);
-							UpdateWindow(hwndLeftSidebar);
-							
-							//Stop the loop
-							break;
-						}
-						if (globalLeftSidebarData->dataModelPtr->at(i).IsExpanded) {
-							bool shouldStopSearchingForClickedItem = false;
-							for (unsigned int j = 0; j < globalLeftSidebarData->dataModelPtr->at(i).channels.size(); j++) {
-								if (globalLeftSidebarData->dataModelPtr->at(i).channels.at(j).id == pData->rightClickItemID) {
-									//The user wants to mark a channel as read
+					{
+						bool shouldStop = false;
+						for (unsigned int i = 0; i < globalLeftSidebarData->dataModelPtr->size() && !shouldStop; i++) {
+							if (globalLeftSidebarData->dataModelPtr->at(i).id == pData->rightClickItemID) {
+								//The user wants to mark a channel group as read
+								for (unsigned int j = 0; j < globalLeftSidebarData->dataModelPtr->at(i).channels.size(); j++) {
 									globalLeftSidebarData->dataModelPtr->at(i).channels.at(j).unread = false;
-									
-									//Redraw the list
-									InvalidateRect(hwndLeftSidebar, NULL, TRUE);
-									UpdateWindow(hwndLeftSidebar);
-									
-									//Stop the loop
-									shouldStop = true;
-									break;
+								}
+								
+								//Redraw the list
+								InvalidateRect(hwndLeftSidebar, NULL, TRUE);
+								UpdateWindow(hwndLeftSidebar);
+								
+								//Stop the loop
+								break;
+							}
+							if (globalLeftSidebarData->dataModelPtr->at(i).IsExpanded) {
+								bool shouldStopSearchingForClickedItem = false;
+								for (unsigned int j = 0; j < globalLeftSidebarData->dataModelPtr->at(i).channels.size(); j++) {
+									if (globalLeftSidebarData->dataModelPtr->at(i).channels.at(j).id == pData->rightClickItemID) {
+										//The user wants to mark a channel as read
+										globalLeftSidebarData->dataModelPtr->at(i).channels.at(j).unread = false;
+										
+										//Redraw the list
+										InvalidateRect(hwndLeftSidebar, NULL, TRUE);
+										UpdateWindow(hwndLeftSidebar);
+										
+										//Stop the loop
+										shouldStop = true;
+										break;
+									}
 								}
 							}
 						}
 					}
-				}
+					break;
 				case IDM_COPY_CHANNEL_ID:
-				{
-					bool shouldStop = false;
-					for (unsigned int i = 0; i < globalLeftSidebarData->dataModelPtr->size() && !shouldStop; i++) {
-						if (globalLeftSidebarData->dataModelPtr->at(i).id == pData->rightClickItemID) {
-							//The user wants to copy the ID of a channel group
-							copyText(to_string((long long)globalLeftSidebarData->dataModelPtr->at(i).id));
-							
-							//Stop the loop
-							break;
+					{
+						bool shouldStop = false;
+						for (unsigned int i = 0; i < globalLeftSidebarData->dataModelPtr->size() && !shouldStop; i++) {
+							if (globalLeftSidebarData->dataModelPtr->at(i).id == pData->rightClickItemID) {
+								//The user wants to copy the ID of a channel group
+								copyText(to_string((long long)globalLeftSidebarData->dataModelPtr->at(i).id));
+								
+								//Stop the loop
+								break;
+							}
+							if (globalLeftSidebarData->dataModelPtr->at(i).IsExpanded) {
+								bool shouldStopSearchingForClickedItem = false;
+								for (unsigned int j = 0; j < globalLeftSidebarData->dataModelPtr->at(i).channels.size(); j++) {
+									if (globalLeftSidebarData->dataModelPtr->at(i).channels.at(j).id == pData->rightClickItemID) {
+										//The user wants to copy the ID of a channel
+										copyText(to_string((long long)globalLeftSidebarData->dataModelPtr->at(i).channels.at(j).id));
+										
+										//Stop the loop
+										shouldStop = true;
+										break;
+									}
+								}
+							}
 						}
-						if (globalLeftSidebarData->dataModelPtr->at(i).IsExpanded) {
-							bool shouldStopSearchingForClickedItem = false;
-							for (unsigned int j = 0; j < globalLeftSidebarData->dataModelPtr->at(i).channels.size(); j++) {
-								if (globalLeftSidebarData->dataModelPtr->at(i).channels.at(j).id == pData->rightClickItemID) {
-									//The user wants to copy the ID of a channel
-									copyText(to_string((long long)globalLeftSidebarData->dataModelPtr->at(i).channels.at(j).id));
-									
-									//Stop the loop
+					}
+					break;
+				case IDM_COPY_SERVER_ID:
+					{
+						if (selectedServer != -1) copyText(to_string((long long)selectedServer));
+					}
+					break;
+				case IDM_COLLAPSE_CHANNEL_GROUP:
+					{
+						boolean shouldStop = false;
+						for (auto channelGroupIterator = globalLeftSidebarData->dataModelPtr->begin(); !shouldStop && channelGroupIterator != globalLeftSidebarData->dataModelPtr->end(); ++channelGroupIterator) {
+							for (auto channelIterator = channelGroupIterator->channels.begin(); channelIterator != channelGroupIterator->channels.end(); ++channelIterator) {
+								if (channelIterator->id == pData->rightClickItemID) {
+									channelGroupIterator->IsExpanded = false;
 									shouldStop = true;
 									break;
 								}
 							}
 						}
+						InvalidateRect(hwndLeftSidebar, NULL, TRUE);
+						UpdateWindow(hwndLeftSidebar);
 					}
-				}
-				break;
-				case IDM_COPY_SERVER_ID:
-				{
-					if (selectedServer != -1) copyText(to_string((long long)selectedServer));
-				}
-				break;
+					break;
+				case IDM_EXPAND_ALL_CHANNEL_GROUPS:
+					{
+						for (auto channelGroupIterator = globalLeftSidebarData->dataModelPtr->begin(); channelGroupIterator != globalLeftSidebarData->dataModelPtr->end(); ++channelGroupIterator) channelGroupIterator->IsExpanded = true;
+						InvalidateRect(hwndLeftSidebar, NULL, TRUE);
+						UpdateWindow(hwndLeftSidebar);
+					}
+					break;
+				case IDM_COLLAPSE_ALL_CHANNEL_GROUPS:
+					{
+						for (auto channelGroupIterator = globalLeftSidebarData->dataModelPtr->begin(); channelGroupIterator != globalLeftSidebarData->dataModelPtr->end(); ++channelGroupIterator) channelGroupIterator->IsExpanded = false;
+						InvalidateRect(hwndLeftSidebar, NULL, TRUE);
+						UpdateWindow(hwndLeftSidebar);
+					}
+					break;
 			}
 		default:
 			LeaveCriticalSection(&globalLeftSidebarDataCS);
@@ -3940,21 +4006,29 @@ LRESULT CALLBACK editProc(HWND wnd, UINT msg, WPARAM wParam, LPARAM lParam)
 		case WM_KEYDOWN:
 			switch (wParam) {
 				case VK_RETURN:
-				if (wnd == authTokenBox) {
-					login(true);
-				} else if (wnd == messageField) {
-					submitMessage();
-				}
-				return 0;
-				break;  //or return 0; if you don't want to pass it further to def proc
-				//If not your key, skip to default:
+					if (wnd == authTokenBox) {
+						login(true);
+					} else if (wnd == messageField) {
+						submitMessage();
+					}
+					return 0;
+					break;  //or return 0; if you don't want to pass it further to def proc
+					//If not your key, skip to default:
+				case 'A':
+					//This enables Ctrl+A in text fields on Windows XP
+					if ((GetKeyState(VK_CONTROL) & 0x8000) && !(GetKeyState(VK_MENU) & 0x8000)) {
+						SendMessage(wnd, EM_SETSEL, 0, -1);
+						return 0;
+					}
+					break;
 			}
-		default:
-			//Disable beeping on enter by checking if VK_RETURN was sent with the WM_CHAR message and returning 0
-			if (wParam == VK_RETURN) return 0;
-			return CallWindowProc(oldEditProc, wnd, msg, wParam, lParam);
+			break;
+		case WM_CHAR:
+			//Prevent the beep for Enter and Ctrl+A
+			if (wParam == VK_RETURN || wParam == 1) return 0;
+			break;
 	}
-	return 0;
+	return CallWindowProc(oldEditProc, wnd, msg, wParam, lParam);
 }
 
 void SetRectXYWidthHeight(RECT* r, long x, long y, long w, long h) {
